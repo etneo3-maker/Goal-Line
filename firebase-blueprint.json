@@ -1,0 +1,1046 @@
+{
+  "entities": {
+    "PlayerCounter": {
+      "title": "PlayerCounter",
+      "description": "Global monotonic counter tracking total registered players across all downloads so sequential registration numbers and Cup capacity planning remain exact.",
+      "type": "object",
+      "properties": {
+        "totalRegistered": {
+          "type": "integer",
+          "description": "Total registered players count starting at 1."
+        },
+        "lastNick": {
+          "type": "string",
+          "description": "Display nick of the most recently registered player.",
+          "minLength": 2,
+          "maxLength": 24
+        },
+        "lastNickKey": {
+          "type": "string",
+          "description": "Normalized unique nick key of the most recently registered player.",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[a-z0-9_]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last registration."
+        }
+      },
+      "required": [
+        "totalRegistered",
+        "lastNick",
+        "lastNickKey",
+        "updatedAt"
+      ]
+    },
+    "PlayerDirectoryEntry": {
+      "title": "PlayerDirectoryEntry",
+      "description": "Public non-PII registry guaranteeing global Nick uniqueness and mapping each Nick to its sequential registration number.",
+      "type": "object",
+      "properties": {
+        "nickKey": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[a-z0-9_]+$"
+        },
+        "nick": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24
+        },
+        "registrationNumber": {
+          "type": "integer",
+          "description": "Official sequential registration number (1, 2, 3, ...)."
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "nickKey",
+        "nick",
+        "registrationNumber",
+        "isPublic",
+        "createdAt"
+      ]
+    },
+    "PlayerAccount": {
+      "title": "PlayerAccount",
+      "description": "Protected Nick + cryptographic password verifier account (never listable, readable only by current authenticated session activeUid or admin).",
+      "type": "object",
+      "properties": {
+        "nickKey": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[a-z0-9_]+$"
+        },
+        "nick": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24
+        },
+        "registrationNumber": {
+          "type": "integer"
+        },
+        "activeUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "verifierHash": {
+          "type": "string",
+          "description": "Base64 SHA-256 digest of PBKDF2-derived client proof.",
+          "minLength": 44,
+          "maxLength": 44,
+          "pattern": "^[A-Za-z0-9+/]{43}=$"
+        },
+        "lastLoginProof": {
+          "type": "string",
+          "description": "Empty string at creation; 64-char hex proof verified by Firestore rules on login.",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "nickKey",
+        "nick",
+        "registrationNumber",
+        "activeUid",
+        "verifierHash",
+        "lastLoginProof",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PlayerProfile": {
+      "title": "PlayerProfile",
+      "description": "Private authenticated player profile storing player handle, sequential registration number, and optional contact email / SHA-256 hash. Strictly owner-read only.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Authenticated owner UID matching request.auth.uid.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "playerName": {
+          "type": "string",
+          "description": "Player public display handle (Nick).",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "nickKey": {
+          "type": "string",
+          "description": "Normalized registered nick key linking to playerAccounts.",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[a-z0-9_]+$"
+        },
+        "registrationNumber": {
+          "type": "integer",
+          "description": "Official sequential registration number assigned at signup."
+        },
+        "contactEmail": {
+          "type": "string",
+          "description": "Optional valid contact email address entered by the player.",
+          "minLength": 5,
+          "maxLength": 120,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"
+        },
+        "emailHash": {
+          "type": "string",
+          "description": "Optional lowercase SHA-256 hex digest of normalized contactEmail.",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-update timestamp."
+        }
+      },
+      "required": [
+        "uid",
+        "playerName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CupSquad": {
+      "title": "CupSquad",
+      "description": "Publicly registered customized qualified team for online Serie A Top-6 Cup competitions (Golden League 1-2, Silver League 3-4, Bronze League 5-6). Preserves the exact qualification pitch level.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "description": "Authenticated owner UID matching request.auth.uid.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerName": {
+          "type": "string",
+          "description": "Public player display handle (no email or PII).",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "cycleNumber": {
+          "type": "integer",
+          "description": "Serie A Championship cycle number (1 = Season 1, 2 = Season 2, etc.)."
+        },
+        "cupTier": {
+          "type": "string",
+          "description": "Qualified cup tier based on Serie A Top-6 ranking.",
+          "enum": ["CHAMPIONS", "SILVER", "BRONZE"]
+        },
+        "qualificationPos": {
+          "type": "integer",
+          "description": "Qualification ranking position (1-2 Golden League, 3-4 Silver League, 5-6 Bronze League)."
+        },
+        "sourceTeamCode": {
+          "type": "string",
+          "description": "Original 3-letter national code from which the squad qualified.",
+          "minLength": 3,
+          "maxLength": 3,
+          "pattern": "^[A-Z]{3}$"
+        },
+        "customName": {
+          "type": "string",
+          "description": "Player-customized club/team name for online Cups.",
+          "minLength": 2,
+          "maxLength": 30
+        },
+        "logoId": {
+          "type": "string",
+          "description": "Identifier of the chosen vector club crest logo.",
+          "minLength": 2,
+          "maxLength": 24,
+          "pattern": "^[a-z0-9_\\-]+$"
+        },
+        "logoColor": {
+          "type": "string",
+          "description": "Primary hex color of the chosen club crest.",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "flagCode": {
+          "type": "string",
+          "description": "Chosen national flag 3-letter code paired with the customized team.",
+          "minLength": 3,
+          "maxLength": 3,
+          "pattern": "^[A-Z]{3}$"
+        },
+        "qualifiedLevel": {
+          "type": "integer",
+          "description": "Immutable qualification level (1-5) preserved from the qualifying cycle."
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Visibility flag allowing signed-in online players to browse and challenge this squad."
+        },
+        "ownerEmailHash": {
+          "type": "string",
+          "description": "Optional non-PII SHA-256 hash of registered player email for team pairing.",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "ownerNickKey": {
+          "type": "string",
+          "description": "Optional registered player nickKey binding cross-device ownership via verified playerAccounts.",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[a-z0-9_]+$"
+        },
+        "abilities": {
+          "type": "object",
+          "description": "Optional Championship-earned special ability counts (volley, keeper, defender, longShot, action) carried into Cup competitions."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-update timestamp."
+        }
+      },
+      "required": [
+        "ownerUid",
+        "ownerName",
+        "cycleNumber",
+        "cupTier",
+        "qualificationPos",
+        "sourceTeamCode",
+        "customName",
+        "logoId",
+        "logoColor",
+        "flagCode",
+        "qualifiedLevel",
+        "isPublic",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CupMatch": {
+      "title": "CupMatch",
+      "description": "Public online 1v1 Cup match played turn-by-turn with the 90-tile Numeratore rules between two qualified online squads.",
+      "type": "object",
+      "properties": {
+        "cupTier": {
+          "type": "string",
+          "description": "Cup tier of the match.",
+          "enum": ["CHAMPIONS", "SILVER", "BRONZE"]
+        },
+        "status": {
+          "type": "string",
+          "description": "Match lifecycle status.",
+          "enum": ["OPEN", "IN_PROGRESS", "FINISHED"]
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Public challenge flag for online Cup lobby discovery."
+        },
+        "homeUid": {
+          "type": "string",
+          "description": "Host player UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "homeOwnerName": {
+          "type": "string",
+          "description": "Host player public handle.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "homeSquadId": {
+          "type": "string",
+          "description": "Reference ID of the host CupSquad document.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "homeName": {
+          "type": "string",
+          "description": "Host customized team name.",
+          "minLength": 2,
+          "maxLength": 30
+        },
+        "homeLogoId": {
+          "type": "string",
+          "description": "Host club crest ID.",
+          "minLength": 2,
+          "maxLength": 24,
+          "pattern": "^[a-z0-9_\\-]+$"
+        },
+        "homeLogoColor": {
+          "type": "string",
+          "description": "Host club crest color.",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "homeFlagCode": {
+          "type": "string",
+          "description": "Host paired national flag code.",
+          "minLength": 3,
+          "maxLength": 3,
+          "pattern": "^[A-Z]{3}$"
+        },
+        "homeLevel": {
+          "type": "integer",
+          "description": "Host preserved qualification level (1-5)."
+        },
+        "awayUid": {
+          "type": "string",
+          "description": "Guest player UID (empty string while OPEN).",
+          "maxLength": 128
+        },
+        "awayOwnerName": {
+          "type": "string",
+          "description": "Guest player public handle (empty while OPEN).",
+          "maxLength": 40
+        },
+        "awaySquadId": {
+          "type": "string",
+          "description": "Reference ID of the guest CupSquad document (empty while OPEN).",
+          "maxLength": 128
+        },
+        "awayName": {
+          "type": "string",
+          "description": "Guest customized team name (empty while OPEN).",
+          "maxLength": 30
+        },
+        "awayLogoId": {
+          "type": "string",
+          "description": "Guest club crest ID (empty while OPEN).",
+          "maxLength": 24
+        },
+        "awayLogoColor": {
+          "type": "string",
+          "description": "Guest club crest color (empty while OPEN).",
+          "maxLength": 7
+        },
+        "awayFlagCode": {
+          "type": "string",
+          "description": "Guest paired national flag code (empty while OPEN).",
+          "maxLength": 3
+        },
+        "awayLevel": {
+          "type": "integer",
+          "description": "Guest preserved qualification level (0 while OPEN, 1-5 once joined)."
+        },
+        "drawnTileIds": {
+          "type": "array",
+          "description": "Ordered list of drawn Numeratore tile IDs (0..89), max length 90."
+        },
+        "cursorPos": {
+          "type": "integer",
+          "description": "Current ball cursor position (-20..20), resets to 0 after goal."
+        },
+        "nextDirection": {
+          "type": "string",
+          "description": "Direction of next draw.",
+          "enum": ["RIGHT", "LEFT"]
+        },
+        "activeTurnSide": {
+          "type": "string",
+          "description": "Player side whose turn it is to draw.",
+          "enum": ["HOME", "AWAY"]
+        },
+        "homeScore": {
+          "type": "integer",
+          "description": "Host score."
+        },
+        "awayScore": {
+          "type": "integer",
+          "description": "Guest score."
+        },
+        "turnCount": {
+          "type": "integer",
+          "description": "Completed turns (0..90)."
+        },
+        "lastMoveValue": {
+          "type": "integer",
+          "description": "Last drawn tile value (-1 before start, 0..9 during match)."
+        },
+        "lastMoveDir": {
+          "type": "string",
+          "description": "Last move direction.",
+          "enum": ["NONE", "RIGHT", "LEFT"]
+        },
+        "lastMoveFrom": {
+          "type": "integer",
+          "description": "Cursor position before last move (-20..20)."
+        },
+        "lastMoveTo": {
+          "type": "integer",
+          "description": "Cursor position after last move (-20..20)."
+        },
+        "lastGoalSide": {
+          "type": "string",
+          "description": "Side that scored on last move, if any.",
+          "enum": ["NONE", "HOME", "AWAY"]
+        },
+        "homeAbilities": {
+          "type": "object",
+          "description": "Optional Championship-earned special ability counts for the host club."
+        },
+        "awayAbilities": {
+          "type": "object",
+          "description": "Optional Championship-earned special ability counts for the guest club."
+        },
+        "homeNickKey": {
+          "type": "string",
+          "description": "Optional registered nickKey for cross-device host ownership.",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[a-z0-9_]+$"
+        },
+        "awayNickKey": {
+          "type": "string",
+          "description": "Optional registered nickKey for cross-device guest ownership.",
+          "maxLength": 32
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-update timestamp."
+        }
+      },
+      "required": [
+        "cupTier",
+        "status",
+        "isPublic",
+        "homeUid",
+        "homeOwnerName",
+        "homeSquadId",
+        "homeName",
+        "homeLogoId",
+        "homeLogoColor",
+        "homeFlagCode",
+        "homeLevel",
+        "awayUid",
+        "awayOwnerName",
+        "awaySquadId",
+        "awayName",
+        "awayLogoId",
+        "awayLogoColor",
+        "awayFlagCode",
+        "awayLevel",
+        "drawnTileIds",
+        "cursorPos",
+        "nextDirection",
+        "activeTurnSide",
+        "homeScore",
+        "awayScore",
+        "turnCount",
+        "lastMoveValue",
+        "lastMoveDir",
+        "lastMoveFrom",
+        "lastMoveTo",
+        "lastGoalSide",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CupTournament": {
+      "title": "CupTournament",
+      "description": "Regulated 40-team online Cup edition (chronological saturation at 40 spots; 5 two-legged knockout rounds 40->32->16->8->4->2 plus single-leg Final hosted by the finalist with the highest tournament points).",
+      "type": "object",
+      "properties": {
+        "cupTier": {
+          "type": "string",
+          "enum": ["CHAMPIONS", "SILVER", "BRONZE"]
+        },
+        "editionNumber": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["REGISTRATION", "KO_PLAYIN", "KO_R32", "KO_R16", "KO_QF", "KO_SF", "KO_FINAL", "FINISHED"]
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "maxTeams": {
+          "type": "integer",
+          "description": "Tournament capacity cap configured exclusively by Admin (default 40, range 2..40)."
+        },
+        "enrolledCount": {
+          "type": "integer",
+          "description": "Enrolled squads (1..maxTeams)."
+        },
+        "playInPlayedCount": {
+          "type": "integer"
+        },
+        "r32PlayedCount": {
+          "type": "integer"
+        },
+        "r16PlayedCount": {
+          "type": "integer"
+        },
+        "qfPlayedCount": {
+          "type": "integer"
+        },
+        "sfPlayedCount": {
+          "type": "integer"
+        },
+        "finalPlayedCount": {
+          "type": "integer"
+        },
+        "roundDeadlineMs": {
+          "type": "integer"
+        },
+        "playInTeams": {
+          "type": "array",
+          "description": "Even list of squadIds competing in Play-In round (16 squads when full at 40: #25..#40 paired high vs low)."
+        },
+        "r32Teams": {
+          "type": "array",
+          "description": "Even list of up to 32 squadIds competing in Round of 32."
+        },
+        "r16Teams": {
+          "type": "array",
+          "description": "Even list of up to 16 squadIds competing in Round of 16."
+        },
+        "qfTeams": {
+          "type": "array",
+          "description": "Even list of up to 8 squadIds competing in Quarterfinals."
+        },
+        "sfTeams": {
+          "type": "array",
+          "description": "Even list of up to 4 squadIds competing in Semifinals."
+        },
+        "finalTeams": {
+          "type": "array",
+          "description": "2 squadIds advancing to the single-leg Final; index 0 is the home host with higher tournament points."
+        },
+        "lastEnrolledSquadId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "lastCompletedFixtureId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "championSquadId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "championName": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "championUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "championFlagCode": {
+          "type": "string",
+          "maxLength": 3
+        },
+        "championLogoId": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "championLogoColor": {
+          "type": "string",
+          "maxLength": 7
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "cupTier",
+        "editionNumber",
+        "status",
+        "isPublic",
+        "maxTeams",
+        "enrolledCount",
+        "playInPlayedCount",
+        "r32PlayedCount",
+        "r16PlayedCount",
+        "qfPlayedCount",
+        "sfPlayedCount",
+        "finalPlayedCount",
+        "roundDeadlineMs",
+        "playInTeams",
+        "r32Teams",
+        "r16Teams",
+        "qfTeams",
+        "sfTeams",
+        "finalTeams",
+        "lastEnrolledSquadId",
+        "lastCompletedFixtureId",
+        "championSquadId",
+        "championName",
+        "championUid",
+        "championFlagCode",
+        "championLogoId",
+        "championLogoColor",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CupTournamentEntry": {
+      "title": "CupTournamentEntry",
+      "description": "Ordered squad registration (1..40) admitted chronologically until Cup saturation.",
+      "type": "object",
+      "properties": {
+        "tournamentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "cupTier": {
+          "type": "string",
+          "enum": ["CHAMPIONS", "SILVER", "BRONZE"]
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "squadId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "customName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 30
+        },
+        "logoId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24,
+          "pattern": "^[a-z0-9_\\-]+$"
+        },
+        "logoColor": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "flagCode": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 3,
+          "pattern": "^[A-Z]{3}$"
+        },
+        "sourceTeamCode": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 3,
+          "pattern": "^[A-Z]{3}$"
+        },
+        "qualifiedLevel": {
+          "type": "integer"
+        },
+        "enrolledOrder": {
+          "type": "integer",
+          "description": "Chronological enrollment number (1..40)."
+        },
+        "ownerEmailHash": {
+          "type": "string",
+          "description": "Optional non-PII SHA-256 hash of registered player email for team pairing.",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "ownerNickKey": {
+          "type": "string",
+          "description": "Optional registered nickKey for cross-device entry ownership.",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[a-z0-9_]+$"
+        },
+        "abilities": {
+          "type": "object",
+          "description": "Optional Championship-earned special ability counts carried into Cup tournament fixtures."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "tournamentId",
+        "cupTier",
+        "isPublic",
+        "squadId",
+        "ownerUid",
+        "ownerName",
+        "customName",
+        "logoId",
+        "logoColor",
+        "flagCode",
+        "sourceTeamCode",
+        "qualifiedLevel",
+        "enrolledOrder",
+        "createdAt"
+      ]
+    },
+    "CupTournamentFixture": {
+      "title": "CupTournamentFixture",
+      "description": "Write-once completed Knockout match played asynchronously by the Home player within the Sunday 23:59:59 Europe/Rome window (2-legged for PLAYIN/R32/R16/QF/SF; single-leg FINAL).",
+      "type": "object",
+      "properties": {
+        "tournamentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "cupTier": {
+          "type": "string",
+          "enum": ["CHAMPIONS", "SILVER", "BRONZE"]
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "stage": {
+          "type": "string",
+          "enum": ["PLAYIN", "R32", "R16", "QF", "SF", "FINAL"]
+        },
+        "round": {
+          "type": "integer",
+          "description": "Knockout round number (1=PLAYIN, 2=R32, 3=R16, 4=QF, 5=SF, 6=FINAL)."
+        },
+        "bracketSlot": {
+          "type": "integer",
+          "description": "Bracket tie index (1..16)."
+        },
+        "leg": {
+          "type": "integer",
+          "description": "1 or 2 for two-legged rounds; strictly 1 for single-leg FINAL."
+        },
+        "homeSquadId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "homeUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "homeName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 30
+        },
+        "homeLevel": {
+          "type": "integer"
+        },
+        "awaySquadId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "awayUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "awayName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 30
+        },
+        "awayLevel": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["FINISHED"]
+        },
+        "homeScore": {
+          "type": "integer"
+        },
+        "awayScore": {
+          "type": "integer"
+        },
+        "turnCount": {
+          "type": "integer"
+        },
+        "playedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "playedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "tournamentId",
+        "cupTier",
+        "isPublic",
+        "stage",
+        "round",
+        "bracketSlot",
+        "leg",
+        "homeSquadId",
+        "homeUid",
+        "homeName",
+        "homeLevel",
+        "awaySquadId",
+        "awayUid",
+        "awayName",
+        "awayLevel",
+        "status",
+        "homeScore",
+        "awayScore",
+        "turnCount",
+        "playedByUid",
+        "playedAt"
+      ]
+    },
+    "GlobalResetControl": {
+      "title": "GlobalResetControl",
+      "description": "Global monotonic reset epoch written exclusively by the verified admin console to wipe all championships and Cups across all installed devices.",
+      "type": "object",
+      "properties": {
+        "resetEpoch": {
+          "type": "integer",
+          "description": "Monotonically increasing global reset counter starting at 1."
+        },
+        "resetNote": {
+          "type": "string",
+          "description": "Short non-PII admin note describing the global reset.",
+          "minLength": 2,
+          "maxLength": 140
+        },
+        "updatedByUid": {
+          "type": "string",
+          "description": "Verified admin UID that triggered the global reset.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the global reset."
+        }
+      },
+      "required": [
+        "resetEpoch",
+        "resetNote",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "CupConfig": {
+      "title": "CupConfig",
+      "description": "Admin-only Cup capacity configuration (/appControl/cupConfig) setting maximum teams per tournament (2..40, default 40).",
+      "type": "object",
+      "properties": {
+        "maxTeamsPerCup": {
+          "type": "integer",
+          "description": "Admin-configured tournament capacity cap (2..40)."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "maxTeamsPerCup",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "AdminAccessSentinel": {
+      "title": "AdminAccessSentinel",
+      "description": "Server-verified admin gate (/adminAccess/{uid}) returning permission-denied to all non-admin accounts so no admin email is exposed in the client bundle.",
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string",
+          "enum": ["admin"]
+        }
+      },
+      "required": ["role"]
+    }
+  },
+  "firestore": {
+    "/adminAccess/{uid}": {
+      "schema": { "$ref": "#/entities/AdminAccessSentinel" },
+      "description": "Server-side admin verification sentinel readable exclusively by the verified admin UID; non-admins receive permission-denied."
+    },
+    "/appControl/{docId}": {
+      "schema": { "$ref": "#/entities/GlobalResetControl" },
+      "description": "Admin-only control documents (/appControl/globalReset and /appControl/cupConfig) readable by signed-in devices and writable exclusively by the verified admin."
+    },
+    "/appCounters/{counterId}": {
+      "schema": { "$ref": "#/entities/PlayerCounter" },
+      "description": "Global sequential counter (/appCounters/players) tracking total registered players across all downloads."
+    },
+    "/playerDirectory/{nickKey}": {
+      "schema": { "$ref": "#/entities/PlayerDirectoryEntry" },
+      "description": "Public non-PII directory guaranteeing unique Nick registration and sequential player numbering."
+    },
+    "/playerAccounts/{nickKey}": {
+      "schema": { "$ref": "#/entities/PlayerAccount" },
+      "description": "Protected player credential accounts storing salted PBKDF2/SHA-256 verifier hash and active session UID."
+    },
+    "/playerProfiles/{uid}": {
+      "schema": { "$ref": "#/entities/PlayerProfile" },
+      "description": "Private PII-isolated player profile linking Nick, sequential registration number, and optional contact email."
+    },
+    "/cupSquads/{squadId}": {
+      "schema": { "$ref": "#/entities/CupSquad" },
+      "description": "Publicly registered customized Top-6 qualified teams per user and Serie A Championship cycle."
+    },
+    "/cupMatches/{matchId}": {
+      "schema": { "$ref": "#/entities/CupMatch" },
+      "description": "Public online 1v1 Cup challenges and live turn-by-turn Numeratore match state."
+    },
+    "/cupTournaments/{tournamentId}": {
+      "schema": { "$ref": "#/entities/CupTournament" },
+      "description": "Regulated 40-team online Cup Championship editions (5 two-legged knockout rounds + single-leg Final hosted by highest-points finalist)."
+    },
+    "/cupTournaments/{tournamentId}/entries/{squadId}": {
+      "schema": { "$ref": "#/entities/CupTournamentEntry" },
+      "description": "Ordered 1..40 squad registrations admitted chronologically until saturation."
+    },
+    "/cupTournaments/{tournamentId}/fixtures/{fixtureId}": {
+      "schema": { "$ref": "#/entities/CupTournamentFixture" },
+      "description": "Write-once completed home-played knockout fixtures; unplayed fixtures past Sunday 23:59:59 Europe/Rome are deterministically scored 0-3 FORFEIT_HOME."
+    }
+  }
+}

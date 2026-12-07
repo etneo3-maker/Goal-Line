@@ -1,0 +1,6 @@
+{
+  "name": "Goal Line · Calcio da Tavolo",
+  "description": "Gioco da tavolo calcistico a estrazione numerica con 100 nazionali divise in 5 livelli secondo il Ranking Mondiale.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

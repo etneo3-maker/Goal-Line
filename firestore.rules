@@ -1,0 +1,1563 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything unless explicitly permitted below
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidNickKey(nickKey) {
+      return nickKey is string && nickKey.size() >= 2 && nickKey.size() <= 32 && nickKey.matches('^[a-z0-9_]+$');
+    }
+
+    function isValidNick(nick) {
+      return nick is string &&
+             nick.size() >= 2 &&
+             nick.size() <= 24 &&
+             nick.matches('^[^<>\\r\\n\\t]+$');
+    }
+
+    function isValidVerifierHash(h) {
+      return h is string && h.size() == 44 && h.matches('^[A-Za-z0-9+/]{43}=$');
+    }
+
+    function isValidProofHex(p) {
+      return p is string && p.size() == 64 && p.matches('^[0-9a-f]{64}$');
+    }
+
+    function isValidCupTier(tier) {
+      return tier in ['CHAMPIONS', 'SILVER', 'BRONZE'];
+    }
+
+    function isTierMatchingPosition(tier, pos) {
+      return pos is int && (
+        (tier == 'CHAMPIONS' && pos >= 1 && pos <= 2) ||
+        (tier == 'SILVER' && pos >= 3 && pos <= 4) ||
+        (tier == 'BRONZE' && pos >= 5 && pos <= 6)
+      );
+    }
+
+    function isValidClubAppearance(name, logoId, logoColor, flagCode) {
+      return name is string && name.size() >= 2 && name.size() <= 30 &&
+             name.matches('^[^<>\\r\\n\\t]+$') &&
+             logoId is string && logoId.size() >= 2 && logoId.size() <= 24 && logoId.matches('^[a-z0-9_\\-]+$') &&
+             logoColor is string && logoColor.size() == 7 && logoColor.matches('^#[0-9A-Fa-f]{6}$') &&
+             flagCode is string && flagCode.size() == 3 && flagCode.matches('^[A-Z]{3}$');
+    }
+
+    function isValidCupDeadline(deadlineMs) {
+      return deadlineMs is int &&
+             deadlineMs >= request.time.toMillis() - 604800000 &&
+             deadlineMs <= request.time.toMillis() + 1296000000;
+    }
+
+    function isAdminConsoleUser() {
+      return isSignedIn() &&
+        'email' in request.auth.token &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email == 'etneo3@gmail.com';
+    }
+
+    function configuredCupMaxTeams() {
+      return exists(/databases/$(database)/documents/appControl/cupConfig)
+        ? get(/databases/$(database)/documents/appControl/cupConfig).data.maxTeamsPerCup
+        : 40;
+    }
+
+    function expectedStageForTeamCount(count) {
+      return count >= 33 ? 'KO_PLAYIN' :
+             count >= 17 ? 'KO_R32' :
+             count >= 9  ? 'KO_R16' :
+             count >= 5  ? 'KO_QF' :
+             count >= 3  ? 'KO_SF' :
+             'KO_FINAL';
+    }
+
+    function isAccountNickOwner(nickKey) {
+      return isValidNickKey(nickKey) &&
+        exists(/databases/$(database)/documents/playerAccounts/$(nickKey)) &&
+        get(/databases/$(database)/documents/playerAccounts/$(nickKey)).data.activeUid == request.auth.uid;
+    }
+
+    function isOwnedSquadRecord(squadData) {
+      return squadData.ownerUid == request.auth.uid || (
+        'ownerNickKey' in squadData &&
+        isAccountNickOwner(squadData.ownerNickKey)
+      );
+    }
+
+    function isHomeMatchOwner(matchData) {
+      return matchData.homeUid == request.auth.uid || (
+        'homeNickKey' in matchData &&
+        isAccountNickOwner(matchData.homeNickKey)
+      );
+    }
+
+    function isAwayMatchOwner(matchData) {
+      return matchData.awayUid == request.auth.uid || (
+        'awayNickKey' in matchData &&
+        isAccountNickOwner(matchData.awayNickKey)
+      );
+    }
+
+    function isValidEmailHash(h) {
+      return h is string && h.size() == 64 && h.matches('^[0-9a-f]{64}$');
+    }
+
+    function isValidAbilityCounts(m) {
+      return m is map &&
+             m.keys().hasAll(['volley', 'keeper', 'defender', 'longShot', 'action']) &&
+             m.keys().hasOnly(['volley', 'keeper', 'defender', 'longShot', 'action']) &&
+             m.volley is int && m.volley >= 0 && m.volley <= 25 &&
+             m.keeper is int && m.keeper >= 0 && m.keeper <= 25 &&
+             m.defender is int && m.defender >= 0 && m.defender <= 25 &&
+             m.longShot is int && m.longShot >= 0 && m.longShot <= 25 &&
+             m.action is int && m.action >= 0 && m.action <= 25 &&
+             (m.volley + m.keeper + m.defender + m.longShot + m.action) <= 60;
+    }
+
+    function isValidGlobalResetControl(data) {
+      return data.keys().hasAll([
+        'resetEpoch',
+        'resetNote',
+        'updatedByUid',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'resetEpoch',
+        'resetNote',
+        'updatedByUid',
+        'updatedAt'
+      ]) &&
+      data.resetEpoch is int && data.resetEpoch >= 1 && data.resetEpoch <= 1000000 &&
+      data.resetNote is string && data.resetNote.size() >= 2 && data.resetNote.size() <= 140 &&
+      isValidId(data.updatedByUid) &&
+      data.updatedByUid == request.auth.uid &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidCupConfig(data) {
+      return data.keys().hasAll([
+        'maxTeamsPerCup',
+        'updatedByUid',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'maxTeamsPerCup',
+        'updatedByUid',
+        'updatedAt'
+      ]) &&
+      data.maxTeamsPerCup is int && data.maxTeamsPerCup >= 2 && data.maxTeamsPerCup <= 40 &&
+      isValidId(data.updatedByUid) &&
+      data.updatedByUid == request.auth.uid &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidPlayerCounter(data) {
+      return data.keys().hasAll([
+        'totalRegistered',
+        'lastNick',
+        'lastNickKey',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'totalRegistered',
+        'lastNick',
+        'lastNickKey',
+        'updatedAt'
+      ]) &&
+      data.totalRegistered is int && data.totalRegistered >= 1 && data.totalRegistered <= 10000000 &&
+      isValidNick(data.lastNick) &&
+      isValidNickKey(data.lastNickKey) &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidPlayerDirectoryEntry(data, nickKey) {
+      return data.keys().hasAll([
+        'nickKey',
+        'nick',
+        'registrationNumber',
+        'isPublic',
+        'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'nickKey',
+        'nick',
+        'registrationNumber',
+        'isPublic',
+        'createdAt'
+      ]) &&
+      isValidNickKey(data.nickKey) &&
+      data.nickKey == nickKey &&
+      isValidNick(data.nick) &&
+      data.registrationNumber is int && data.registrationNumber >= 1 && data.registrationNumber <= 10000000 &&
+      data.isPublic == true &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidPlayerAccount(data, nickKey) {
+      return data.keys().hasAll([
+        'nickKey',
+        'nick',
+        'registrationNumber',
+        'activeUid',
+        'verifierHash',
+        'lastLoginProof',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'nickKey',
+        'nick',
+        'registrationNumber',
+        'activeUid',
+        'verifierHash',
+        'lastLoginProof',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      isValidNickKey(data.nickKey) &&
+      data.nickKey == nickKey &&
+      isValidNick(data.nick) &&
+      data.registrationNumber is int && data.registrationNumber >= 1 && data.registrationNumber <= 10000000 &&
+      isValidId(data.activeUid) &&
+      isValidVerifierHash(data.verifierHash) &&
+      (data.lastLoginProof == '' || isValidProofHex(data.lastLoginProof)) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidPlayerProfile(data) {
+      return data.keys().hasAll([
+        'uid',
+        'playerName',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid',
+        'playerName',
+        'nickKey',
+        'registrationNumber',
+        'contactEmail',
+        'emailHash',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      isValidId(data.uid) &&
+      data.playerName is string && data.playerName.size() >= 2 && data.playerName.size() <= 40 &&
+      (
+        (!('nickKey' in data) && !('registrationNumber' in data)) ||
+        (
+          'nickKey' in data &&
+          'registrationNumber' in data &&
+          isValidNickKey(data.nickKey) &&
+          data.registrationNumber is int &&
+          data.registrationNumber >= 1 &&
+          data.registrationNumber <= 10000000
+        )
+      ) &&
+      (
+        (!('contactEmail' in data) && !('emailHash' in data)) ||
+        (
+          'contactEmail' in data &&
+          'emailHash' in data &&
+          data.contactEmail is string && data.contactEmail.size() >= 5 && data.contactEmail.size() <= 120 &&
+          data.contactEmail.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$') &&
+          isValidEmailHash(data.emailHash)
+        )
+      ) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidCupSquad(data) {
+      return data.keys().hasAll([
+        'ownerUid',
+        'ownerName',
+        'cycleNumber',
+        'cupTier',
+        'qualificationPos',
+        'sourceTeamCode',
+        'customName',
+        'logoId',
+        'logoColor',
+        'flagCode',
+        'qualifiedLevel',
+        'isPublic',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerUid',
+        'ownerName',
+        'ownerNickKey',
+        'cycleNumber',
+        'cupTier',
+        'qualificationPos',
+        'sourceTeamCode',
+        'customName',
+        'logoId',
+        'logoColor',
+        'flagCode',
+        'qualifiedLevel',
+        'isPublic',
+        'ownerEmailHash',
+        'abilities',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      isValidId(data.ownerUid) &&
+      data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 40 &&
+      (!('ownerNickKey' in data) || isValidNickKey(data.ownerNickKey)) &&
+      data.cycleNumber is int && data.cycleNumber >= 1 && data.cycleNumber <= 9999 &&
+      isValidCupTier(data.cupTier) &&
+      isTierMatchingPosition(data.cupTier, data.qualificationPos) &&
+      data.sourceTeamCode is string && data.sourceTeamCode.size() == 3 && data.sourceTeamCode.matches('^[A-Z]{3}$') &&
+      isValidClubAppearance(data.customName, data.logoId, data.logoColor, data.flagCode) &&
+      data.qualifiedLevel is int && data.qualifiedLevel >= 1 && data.qualifiedLevel <= 5 &&
+      data.isPublic is bool &&
+      (!('ownerEmailHash' in data) || isValidEmailHash(data.ownerEmailHash)) &&
+      (!('abilities' in data) || isValidAbilityCounts(data.abilities)) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidCupMatch(data) {
+      return data.keys().hasAll([
+        'cupTier',
+        'status',
+        'isPublic',
+        'homeUid',
+        'homeOwnerName',
+        'homeSquadId',
+        'homeName',
+        'homeLogoId',
+        'homeLogoColor',
+        'homeFlagCode',
+        'homeLevel',
+        'awayUid',
+        'awayOwnerName',
+        'awaySquadId',
+        'awayName',
+        'awayLogoId',
+        'awayLogoColor',
+        'awayFlagCode',
+        'awayLevel',
+        'drawnTileIds',
+        'cursorPos',
+        'nextDirection',
+        'activeTurnSide',
+        'homeScore',
+        'awayScore',
+        'turnCount',
+        'lastMoveValue',
+        'lastMoveDir',
+        'lastMoveFrom',
+        'lastMoveTo',
+        'lastGoalSide',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'cupTier',
+        'status',
+        'isPublic',
+        'homeUid',
+        'homeOwnerName',
+        'homeNickKey',
+        'homeSquadId',
+        'homeName',
+        'homeLogoId',
+        'homeLogoColor',
+        'homeFlagCode',
+        'homeLevel',
+        'awayUid',
+        'awayOwnerName',
+        'awayNickKey',
+        'awaySquadId',
+        'awayName',
+        'awayLogoId',
+        'awayLogoColor',
+        'awayFlagCode',
+        'awayLevel',
+        'drawnTileIds',
+        'cursorPos',
+        'nextDirection',
+        'activeTurnSide',
+        'homeScore',
+        'awayScore',
+        'turnCount',
+        'lastMoveValue',
+        'lastMoveDir',
+        'lastMoveFrom',
+        'lastMoveTo',
+        'lastGoalSide',
+        'homeAbilities',
+        'awayAbilities',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      isValidCupTier(data.cupTier) &&
+      data.status in ['OPEN', 'IN_PROGRESS', 'FINISHED'] &&
+      data.isPublic is bool &&
+      isValidId(data.homeUid) &&
+      data.homeOwnerName is string && data.homeOwnerName.size() >= 1 && data.homeOwnerName.size() <= 40 &&
+      (!('homeNickKey' in data) || isValidNickKey(data.homeNickKey)) &&
+      isValidId(data.homeSquadId) &&
+      isValidClubAppearance(data.homeName, data.homeLogoId, data.homeLogoColor, data.homeFlagCode) &&
+      data.homeLevel is int && data.homeLevel >= 1 && data.homeLevel <= 5 &&
+      (
+        (
+          data.status == 'OPEN' &&
+          data.awayUid == '' &&
+          data.awayOwnerName == '' &&
+          (!('awayNickKey' in data) || data.awayNickKey == '') &&
+          data.awaySquadId == '' &&
+          data.awayName == '' &&
+          data.awayLogoId == '' &&
+          data.awayLogoColor == '' &&
+          data.awayFlagCode == '' &&
+          data.awayLevel == 0
+        ) ||
+        (
+          data.status in ['IN_PROGRESS', 'FINISHED'] &&
+          isValidId(data.awayUid) &&
+          data.awayUid != data.homeUid &&
+          data.awayOwnerName is string && data.awayOwnerName.size() >= 1 && data.awayOwnerName.size() <= 40 &&
+          (!('awayNickKey' in data) || isValidNickKey(data.awayNickKey)) &&
+          isValidId(data.awaySquadId) &&
+          isValidClubAppearance(data.awayName, data.awayLogoId, data.awayLogoColor, data.awayFlagCode) &&
+          data.awayLevel is int && data.awayLevel >= 1 && data.awayLevel <= 5
+        )
+      ) &&
+      data.drawnTileIds is list &&
+      data.drawnTileIds.size() <= 90 &&
+      (
+        data.drawnTileIds.size() == 0 ||
+        (
+          data.drawnTileIds[0] is int &&
+          data.drawnTileIds[0] >= 0 &&
+          data.drawnTileIds[0] <= 89 &&
+          data.drawnTileIds[data.drawnTileIds.size() - 1] is int &&
+          data.drawnTileIds[data.drawnTileIds.size() - 1] >= 0 &&
+          data.drawnTileIds[data.drawnTileIds.size() - 1] <= 89
+        )
+      ) &&
+      data.cursorPos is int && data.cursorPos >= -20 && data.cursorPos <= 20 &&
+      data.nextDirection in ['RIGHT', 'LEFT'] &&
+      data.activeTurnSide in ['HOME', 'AWAY'] &&
+      data.homeScore is int && data.homeScore >= 0 && data.homeScore <= 25 &&
+      data.awayScore is int && data.awayScore >= 0 && data.awayScore <= 25 &&
+      data.turnCount is int && data.turnCount >= 0 && data.turnCount <= 90 &&
+      data.turnCount == data.drawnTileIds.size() &&
+      data.lastMoveValue is int && data.lastMoveValue >= -1 && data.lastMoveValue <= 9 &&
+      data.lastMoveDir in ['NONE', 'RIGHT', 'LEFT'] &&
+      data.lastMoveFrom is int && data.lastMoveFrom >= -20 && data.lastMoveFrom <= 20 &&
+      data.lastMoveTo is int && data.lastMoveTo >= -20 && data.lastMoveTo <= 20 &&
+      data.lastGoalSide in ['NONE', 'HOME', 'AWAY'] &&
+      (!('homeAbilities' in data) || isValidAbilityCounts(data.homeAbilities)) &&
+      (!('awayAbilities' in data) || isValidAbilityCounts(data.awayAbilities)) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidKnockoutTeamList(arr, maxLen) {
+      return arr is list &&
+             arr.size() <= maxLen &&
+             (
+               arr.size() == 0 ||
+               (
+                 arr.size() >= 2 &&
+                 arr.size() % 2 == 0 &&
+                 isValidId(arr[0]) &&
+                 isValidId(arr[arr.size() - 1])
+               )
+             );
+    }
+
+    function isValidCupTournament(data) {
+      return data.keys().hasAll([
+        'cupTier',
+        'editionNumber',
+        'status',
+        'isPublic',
+        'maxTeams',
+        'enrolledCount',
+        'playInPlayedCount',
+        'r32PlayedCount',
+        'r16PlayedCount',
+        'qfPlayedCount',
+        'sfPlayedCount',
+        'finalPlayedCount',
+        'roundDeadlineMs',
+        'playInTeams',
+        'r32Teams',
+        'r16Teams',
+        'qfTeams',
+        'sfTeams',
+        'finalTeams',
+        'lastEnrolledSquadId',
+        'lastCompletedFixtureId',
+        'championSquadId',
+        'championName',
+        'championUid',
+        'championFlagCode',
+        'championLogoId',
+        'championLogoColor',
+        'createdByUid',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'cupTier',
+        'editionNumber',
+        'status',
+        'isPublic',
+        'maxTeams',
+        'enrolledCount',
+        'playInPlayedCount',
+        'r32PlayedCount',
+        'r16PlayedCount',
+        'qfPlayedCount',
+        'sfPlayedCount',
+        'finalPlayedCount',
+        'roundDeadlineMs',
+        'playInTeams',
+        'r32Teams',
+        'r16Teams',
+        'qfTeams',
+        'sfTeams',
+        'finalTeams',
+        'lastEnrolledSquadId',
+        'lastCompletedFixtureId',
+        'championSquadId',
+        'championName',
+        'championUid',
+        'championFlagCode',
+        'championLogoId',
+        'championLogoColor',
+        'createdByUid',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      isValidCupTier(data.cupTier) &&
+      data.editionNumber is int && data.editionNumber >= 1 && data.editionNumber <= 999 &&
+      data.status in ['REGISTRATION', 'KO_PLAYIN', 'KO_R32', 'KO_R16', 'KO_QF', 'KO_SF', 'KO_FINAL', 'FINISHED'] &&
+      data.isPublic == true &&
+      data.maxTeams is int && data.maxTeams >= 2 && data.maxTeams <= 40 &&
+      data.enrolledCount is int && data.enrolledCount >= 1 && data.enrolledCount <= data.maxTeams &&
+      data.playInPlayedCount is int && data.playInPlayedCount >= 0 && data.playInPlayedCount <= 16 &&
+      data.r32PlayedCount is int && data.r32PlayedCount >= 0 && data.r32PlayedCount <= 32 &&
+      data.r16PlayedCount is int && data.r16PlayedCount >= 0 && data.r16PlayedCount <= 16 &&
+      data.qfPlayedCount is int && data.qfPlayedCount >= 0 && data.qfPlayedCount <= 8 &&
+      data.sfPlayedCount is int && data.sfPlayedCount >= 0 && data.sfPlayedCount <= 4 &&
+      data.finalPlayedCount is int && data.finalPlayedCount >= 0 && data.finalPlayedCount <= 1 &&
+      data.roundDeadlineMs is int && data.roundDeadlineMs >= 0 &&
+      isValidKnockoutTeamList(data.playInTeams, 16) &&
+      isValidKnockoutTeamList(data.r32Teams, 32) &&
+      isValidKnockoutTeamList(data.r16Teams, 16) &&
+      isValidKnockoutTeamList(data.qfTeams, 8) &&
+      isValidKnockoutTeamList(data.sfTeams, 4) &&
+      isValidKnockoutTeamList(data.finalTeams, 2) &&
+      (data.status != 'KO_PLAYIN' || data.playInTeams.size() >= 2) &&
+      (data.status != 'KO_R32' || data.r32Teams.size() >= 2) &&
+      (data.status != 'KO_R16' || data.r16Teams.size() >= 2) &&
+      (data.status != 'KO_QF' || data.qfTeams.size() >= 2) &&
+      (data.status != 'KO_SF' || data.sfTeams.size() >= 2) &&
+      (data.status in ['REGISTRATION', 'KO_PLAYIN', 'KO_R32', 'KO_R16', 'KO_QF', 'KO_SF'] || data.finalTeams.size() == 2) &&
+      isValidId(data.lastEnrolledSquadId) &&
+      data.lastCompletedFixtureId is string && data.lastCompletedFixtureId.size() <= 128 &&
+      (
+        (
+          data.status != 'FINISHED' &&
+          data.championSquadId == '' &&
+          data.championName == '' &&
+          data.championUid == '' &&
+          data.championFlagCode == '' &&
+          data.championLogoId == '' &&
+          data.championLogoColor == ''
+        ) ||
+        (
+          data.status == 'FINISHED' &&
+          isValidId(data.championSquadId) &&
+          isValidId(data.championUid) &&
+          isValidClubAppearance(data.championName, data.championLogoId, data.championLogoColor, data.championFlagCode)
+        )
+      ) &&
+      isValidId(data.createdByUid) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidTournamentEntry(data, tournamentId, squadId) {
+      return data.keys().hasAll([
+        'tournamentId',
+        'cupTier',
+        'isPublic',
+        'squadId',
+        'ownerUid',
+        'ownerName',
+        'customName',
+        'logoId',
+        'logoColor',
+        'flagCode',
+        'sourceTeamCode',
+        'qualifiedLevel',
+        'enrolledOrder',
+        'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'tournamentId',
+        'cupTier',
+        'isPublic',
+        'squadId',
+        'ownerUid',
+        'ownerName',
+        'ownerNickKey',
+        'customName',
+        'logoId',
+        'logoColor',
+        'flagCode',
+        'sourceTeamCode',
+        'qualifiedLevel',
+        'enrolledOrder',
+        'ownerEmailHash',
+        'abilities',
+        'createdAt'
+      ]) &&
+      data.tournamentId == tournamentId &&
+      isValidCupTier(data.cupTier) &&
+      data.isPublic == true &&
+      data.squadId == squadId &&
+      isValidId(data.ownerUid) &&
+      data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 40 &&
+      (!('ownerNickKey' in data) || isValidNickKey(data.ownerNickKey)) &&
+      isValidClubAppearance(data.customName, data.logoId, data.logoColor, data.flagCode) &&
+      data.sourceTeamCode is string && data.sourceTeamCode.size() == 3 && data.sourceTeamCode.matches('^[A-Z]{3}$') &&
+      data.qualifiedLevel is int && data.qualifiedLevel >= 1 && data.qualifiedLevel <= 5 &&
+      data.enrolledOrder is int && data.enrolledOrder >= 1 && data.enrolledOrder <= 40 &&
+      (!('ownerEmailHash' in data) || isValidEmailHash(data.ownerEmailHash)) &&
+      (!('abilities' in data) || isValidAbilityCounts(data.abilities)) &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidTournamentFixture(data, tournamentId) {
+      return data.keys().hasAll([
+        'tournamentId',
+        'cupTier',
+        'isPublic',
+        'stage',
+        'round',
+        'bracketSlot',
+        'leg',
+        'homeSquadId',
+        'homeUid',
+        'homeName',
+        'homeLevel',
+        'awaySquadId',
+        'awayUid',
+        'awayName',
+        'awayLevel',
+        'status',
+        'homeScore',
+        'awayScore',
+        'turnCount',
+        'playedByUid',
+        'playedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'tournamentId',
+        'cupTier',
+        'isPublic',
+        'stage',
+        'round',
+        'bracketSlot',
+        'leg',
+        'homeSquadId',
+        'homeUid',
+        'homeName',
+        'homeLevel',
+        'awaySquadId',
+        'awayUid',
+        'awayName',
+        'awayLevel',
+        'status',
+        'homeScore',
+        'awayScore',
+        'turnCount',
+        'playedByUid',
+        'playedAt'
+      ]) &&
+      data.tournamentId == tournamentId &&
+      isValidCupTier(data.cupTier) &&
+      data.isPublic == true &&
+      data.stage in ['PLAYIN', 'R32', 'R16', 'QF', 'SF', 'FINAL'] &&
+      data.round is int && data.round >= 1 && data.round <= 6 &&
+      data.bracketSlot is int && data.bracketSlot >= 1 && data.bracketSlot <= 16 &&
+      data.leg in [1, 2] &&
+      isValidId(data.homeSquadId) &&
+      isValidId(data.awaySquadId) &&
+      data.homeSquadId != data.awaySquadId &&
+      isValidId(data.homeUid) &&
+      isValidId(data.awayUid) &&
+      data.homeUid != data.awayUid &&
+      data.homeName is string && data.homeName.size() >= 2 && data.homeName.size() <= 30 && data.homeName.matches('^[^<>\\r\\n\\t]+$') &&
+      data.awayName is string && data.awayName.size() >= 2 && data.awayName.size() <= 30 && data.awayName.matches('^[^<>\\r\\n\\t]+$') &&
+      data.homeLevel is int && data.homeLevel >= 1 && data.homeLevel <= 5 &&
+      data.awayLevel is int && data.awayLevel >= 1 && data.awayLevel <= 5 &&
+      data.status == 'FINISHED' &&
+      data.homeScore is int && data.homeScore >= 0 && data.homeScore <= 25 &&
+      data.awayScore is int && data.awayScore >= 0 && data.awayScore <= 25 &&
+      data.turnCount == 90 &&
+      isValidId(data.playedByUid) &&
+      data.playedAt is timestamp;
+    }
+
+    // Connection check document (single-doc get only)
+    match /test/{docId} {
+      allow get: if isSignedIn() && docId == 'connection';
+      allow list, write: if false;
+    }
+
+    // Server-side Admin role verification sentinel (stores no PII/email; rejects all non-admins with permission-denied)
+    match /adminAccess/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && uid == request.auth.uid && isAdminConsoleUser();
+      allow list, create, update, delete: if false;
+    }
+
+    // Admin-only Control documents (/appControl/globalReset and /appControl/cupConfig)
+    match /appControl/{docId} {
+      allow get: if isSignedIn() && isValidId(docId) && docId in ['globalReset', 'cupConfig'];
+      allow list: if false;
+
+      allow create: if isAdminConsoleUser() &&
+        isValidId(docId) &&
+        (
+          (
+            docId == 'globalReset' &&
+            isValidGlobalResetControl(incoming()) &&
+            incoming().resetEpoch == 1 &&
+            incoming().updatedAt == request.time
+          ) ||
+          (
+            docId == 'cupConfig' &&
+            isValidCupConfig(incoming()) &&
+            incoming().updatedAt == request.time
+          )
+        );
+
+      allow update: if isAdminConsoleUser() &&
+        isValidId(docId) &&
+        (
+          (
+            docId == 'globalReset' &&
+            isValidGlobalResetControl(incoming()) &&
+            incoming().resetEpoch == existing().resetEpoch + 1 &&
+            incoming().updatedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'resetEpoch',
+              'resetNote',
+              'updatedByUid',
+              'updatedAt'
+            ])
+          ) ||
+          (
+            docId == 'cupConfig' &&
+            isValidCupConfig(incoming()) &&
+            incoming().updatedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'maxTeamsPerCup',
+              'updatedByUid',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // Global sequential player counter (/appCounters/players)
+    match /appCounters/{counterId} {
+      allow get: if isSignedIn() && isValidId(counterId) && counterId == 'players';
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+        isValidId(counterId) &&
+        counterId == 'players' &&
+        isValidPlayerCounter(incoming()) &&
+        incoming().totalRegistered == 1 &&
+        incoming().updatedAt == request.time &&
+        getAfter(/databases/$(database)/documents/playerDirectory/$(incoming().lastNickKey)).data.registrationNumber == 1 &&
+        getAfter(/databases/$(database)/documents/playerDirectory/$(incoming().lastNickKey)).data.nick == incoming().lastNick;
+
+      allow update: if isSignedIn() &&
+        isValidId(counterId) &&
+        counterId == 'players' &&
+        isValidPlayerCounter(incoming()) &&
+        incoming().totalRegistered == existing().totalRegistered + 1 &&
+        incoming().updatedAt == request.time &&
+        !exists(/databases/$(database)/documents/playerDirectory/$(incoming().lastNickKey)) &&
+        getAfter(/databases/$(database)/documents/playerDirectory/$(incoming().lastNickKey)).data.registrationNumber == incoming().totalRegistered &&
+        getAfter(/databases/$(database)/documents/playerDirectory/$(incoming().lastNickKey)).data.nick == incoming().lastNick &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'totalRegistered',
+          'lastNick',
+          'lastNickKey',
+          'updatedAt'
+        ]);
+
+      allow delete: if isAdminConsoleUser() && isValidId(counterId) && counterId == 'players';
+    }
+
+    // Public non-PII Player Directory ensuring unique Nick and sequential numbering
+    match /playerDirectory/{nickKey} {
+      allow get: if isSignedIn() && isValidNickKey(nickKey) && (
+        resource == null || existing().isPublic == true || isAdminConsoleUser()
+      );
+      allow list: if isSignedIn() && (existing().isPublic == true || isAdminConsoleUser());
+
+      allow create: if isSignedIn() &&
+        isValidNickKey(nickKey) &&
+        isValidPlayerDirectoryEntry(incoming(), nickKey) &&
+        incoming().createdAt == request.time &&
+        getAfter(/databases/$(database)/documents/appCounters/players).data.lastNickKey == nickKey &&
+        getAfter(/databases/$(database)/documents/appCounters/players).data.totalRegistered == incoming().registrationNumber &&
+        existsAfter(/databases/$(database)/documents/playerAccounts/$(nickKey));
+
+      allow update: if false;
+
+      // Atomic self-service account deletion or Admin cleanup
+      allow delete: if isValidNickKey(nickKey) && (
+        isAdminConsoleUser() ||
+        (
+          isSignedIn() &&
+          exists(/databases/$(database)/documents/playerAccounts/$(nickKey)) &&
+          get(/databases/$(database)/documents/playerAccounts/$(nickKey)).data.activeUid == request.auth.uid &&
+          !existsAfter(/databases/$(database)/documents/playerAccounts/$(nickKey))
+        )
+      );
+    }
+
+    // Protected Nick + password verifier accounts (never listable; password verified inside Firestore rules)
+    match /playerAccounts/{nickKey} {
+      allow get: if isSignedIn() && isValidNickKey(nickKey) && (
+        existing().activeUid == request.auth.uid || isAdminConsoleUser()
+      );
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+        isValidNickKey(nickKey) &&
+        isValidPlayerAccount(incoming(), nickKey) &&
+        incoming().activeUid == request.auth.uid &&
+        incoming().lastLoginProof == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        !exists(/databases/$(database)/documents/playerDirectory/$(nickKey)) &&
+        existsAfter(/databases/$(database)/documents/playerDirectory/$(nickKey)) &&
+        getAfter(/databases/$(database)/documents/playerDirectory/$(nickKey)).data.registrationNumber == incoming().registrationNumber;
+
+      allow update: if isSignedIn() &&
+        isValidNickKey(nickKey) &&
+        isValidPlayerAccount(incoming(), nickKey) &&
+        incoming().nickKey == existing().nickKey &&
+        incoming().nick == existing().nick &&
+        incoming().registrationNumber == existing().registrationNumber &&
+        incoming().verifierHash == existing().verifierHash &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().activeUid == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        isValidProofHex(incoming().lastLoginProof) &&
+        hashing.sha256(incoming().lastLoginProof.toUtf8()).toBase64() == existing().verifierHash &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'activeUid',
+          'lastLoginProof',
+          'updatedAt'
+        ]);
+
+      // Atomic self-service account deletion or Admin cleanup
+      allow delete: if isValidNickKey(nickKey) && (
+        isAdminConsoleUser() ||
+        (
+          isSignedIn() &&
+          existing().activeUid == request.auth.uid &&
+          !existsAfter(/databases/$(database)/documents/playerDirectory/$(nickKey))
+        )
+      );
+    }
+
+    // Strictly Private PII-Isolated Player Profiles (player handle + registration number + optional email pairing, never listable)
+    match /playerProfiles/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && uid == request.auth.uid;
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+        isValidId(uid) &&
+        uid == request.auth.uid &&
+        isValidPlayerProfile(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          !('nickKey' in incoming()) ||
+          (
+            existsAfter(/databases/$(database)/documents/playerAccounts/$(incoming().nickKey)) &&
+            getAfter(/databases/$(database)/documents/playerAccounts/$(incoming().nickKey)).data.activeUid == request.auth.uid &&
+            getAfter(/databases/$(database)/documents/playerAccounts/$(incoming().nickKey)).data.registrationNumber == incoming().registrationNumber
+          )
+        );
+
+      allow update: if isSignedIn() &&
+        isValidId(uid) &&
+        uid == request.auth.uid &&
+        isValidPlayerProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          !('nickKey' in incoming()) ||
+          (
+            existsAfter(/databases/$(database)/documents/playerAccounts/$(incoming().nickKey)) &&
+            getAfter(/databases/$(database)/documents/playerAccounts/$(incoming().nickKey)).data.activeUid == request.auth.uid &&
+            getAfter(/databases/$(database)/documents/playerAccounts/$(incoming().nickKey)).data.registrationNumber == incoming().registrationNumber
+          )
+        ) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'playerName',
+          'nickKey',
+          'registrationNumber',
+          'contactEmail',
+          'emailHash',
+          'updatedAt'
+        ]);
+
+      allow delete: if isValidId(uid) && (
+        (isSignedIn() && uid == request.auth.uid) ||
+        isAdminConsoleUser()
+      );
+    }
+
+    // Registered Cup Squads (no PII stored; requires playerProfiles profile first)
+    match /cupSquads/{squadId} {
+      allow get: if isSignedIn() && isValidId(squadId) && (
+        resource == null || existing().isPublic == true || isOwnedSquadRecord(existing()) || isAdminConsoleUser()
+      );
+
+      allow list: if isSignedIn() && (
+        existing().isPublic == true || existing().ownerUid == request.auth.uid || isAdminConsoleUser()
+      );
+
+      allow create: if isSignedIn() &&
+        isValidId(squadId) &&
+        isValidCupSquad(incoming()) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/playerProfiles/$(request.auth.uid)) &&
+        (
+          !('ownerNickKey' in incoming()) ||
+          isAccountNickOwner(incoming().ownerNickKey)
+        );
+
+      allow update: if isSignedIn() &&
+        isValidId(squadId) &&
+        isValidCupSquad(incoming()) &&
+        isOwnedSquadRecord(existing()) &&
+        incoming().ownerUid == existing().ownerUid &&
+        (
+          (!('ownerNickKey' in existing()) && !('ownerNickKey' in incoming())) ||
+          ('ownerNickKey' in existing() && 'ownerNickKey' in incoming() && incoming().ownerNickKey == existing().ownerNickKey)
+        ) &&
+        incoming().cycleNumber == existing().cycleNumber &&
+        incoming().cupTier == existing().cupTier &&
+        incoming().qualificationPos == existing().qualificationPos &&
+        incoming().sourceTeamCode == existing().sourceTeamCode &&
+        incoming().qualifiedLevel == existing().qualifiedLevel &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'ownerName',
+          'customName',
+          'logoId',
+          'logoColor',
+          'flagCode',
+          'isPublic',
+          'ownerEmailHash',
+          'abilities',
+          'updatedAt'
+        ]);
+
+      allow delete: if isSignedIn() &&
+        isValidId(squadId) && (
+          isOwnedSquadRecord(existing()) || isAdminConsoleUser()
+        );
+    }
+
+    // Online 1v1 Cup Matches (turn-by-turn Numeratore)
+    match /cupMatches/{matchId} {
+      allow get: if isSignedIn() && isValidId(matchId) && (
+        resource == null ||
+        existing().isPublic == true ||
+        isHomeMatchOwner(existing()) ||
+        isAwayMatchOwner(existing()) ||
+        isAdminConsoleUser()
+      );
+
+      allow list: if isSignedIn() && (
+        existing().isPublic == true ||
+        existing().homeUid == request.auth.uid ||
+        existing().awayUid == request.auth.uid ||
+        isAdminConsoleUser()
+      );
+
+      allow create: if isSignedIn() &&
+        isValidId(matchId) &&
+        isValidCupMatch(incoming()) &&
+        incoming().homeUid == request.auth.uid &&
+        (!('homeNickKey' in incoming()) || isAccountNickOwner(incoming().homeNickKey)) &&
+        incoming().status == 'OPEN' &&
+        incoming().turnCount == 0 &&
+        incoming().homeScore == 0 &&
+        incoming().awayScore == 0 &&
+        incoming().cursorPos == 0 &&
+        incoming().nextDirection == 'RIGHT' &&
+        incoming().activeTurnSide == 'HOME' &&
+        incoming().lastMoveValue == -1 &&
+        incoming().lastMoveDir == 'NONE' &&
+        incoming().lastGoalSide == 'NONE' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/cupSquads/$(incoming().homeSquadId)) &&
+        isOwnedSquadRecord(get(/databases/$(database)/documents/cupSquads/$(incoming().homeSquadId)).data) &&
+        get(/databases/$(database)/documents/cupSquads/$(incoming().homeSquadId)).data.cupTier == incoming().cupTier &&
+        get(/databases/$(database)/documents/cupSquads/$(incoming().homeSquadId)).data.qualifiedLevel == incoming().homeLevel;
+
+      allow update: if isSignedIn() &&
+        isValidId(matchId) &&
+        isValidCupMatch(incoming()) &&
+        existing().status != 'FINISHED' &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Action 1: Guest joins an OPEN challenge
+          (
+            existing().status == 'OPEN' &&
+            existing().turnCount == 0 &&
+            existing().homeScore == 0 &&
+            existing().awayScore == 0 &&
+            incoming().status == 'IN_PROGRESS' &&
+            !isHomeMatchOwner(existing()) &&
+            incoming().awayUid == request.auth.uid &&
+            (!('awayNickKey' in incoming()) || isAccountNickOwner(incoming().awayNickKey)) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'awayUid',
+              'awayOwnerName',
+              'awayNickKey',
+              'awaySquadId',
+              'awayName',
+              'awayLogoId',
+              'awayLogoColor',
+              'awayFlagCode',
+              'awayLevel',
+              'awayAbilities',
+              'status',
+              'updatedAt'
+            ]) &&
+            exists(/databases/$(database)/documents/cupSquads/$(incoming().awaySquadId)) &&
+            isOwnedSquadRecord(get(/databases/$(database)/documents/cupSquads/$(incoming().awaySquadId)).data) &&
+            get(/databases/$(database)/documents/cupSquads/$(incoming().awaySquadId)).data.cupTier == existing().cupTier &&
+            get(/databases/$(database)/documents/cupSquads/$(incoming().awaySquadId)).data.qualifiedLevel == incoming().awayLevel
+          )
+          ||
+          // Action 2: Active player draws next Numeratore tile
+          (
+            existing().status == 'IN_PROGRESS' &&
+            (
+              (existing().activeTurnSide == 'HOME' && isHomeMatchOwner(existing())) ||
+              (existing().activeTurnSide == 'AWAY' && isAwayMatchOwner(existing()))
+            ) &&
+            (
+              (
+                incoming().turnCount == existing().turnCount + 1 &&
+                incoming().drawnTileIds.size() == existing().drawnTileIds.size() + 1
+              ) ||
+              (
+                incoming().turnCount == existing().turnCount + 2 &&
+                incoming().drawnTileIds.size() == existing().drawnTileIds.size() + 2
+              )
+            ) &&
+            (incoming().homeScore == existing().homeScore || incoming().homeScore == existing().homeScore + 1) &&
+            (incoming().awayScore == existing().awayScore || incoming().awayScore == existing().awayScore + 1) &&
+            !(incoming().homeScore > existing().homeScore && incoming().awayScore > existing().awayScore) &&
+            (
+              (incoming().turnCount == 90 && incoming().status == 'FINISHED') ||
+              (incoming().turnCount < 90 && incoming().status == 'IN_PROGRESS' && incoming().activeTurnSide != existing().activeTurnSide)
+            ) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'drawnTileIds',
+              'cursorPos',
+              'nextDirection',
+              'activeTurnSide',
+              'homeScore',
+              'awayScore',
+              'turnCount',
+              'lastMoveValue',
+              'lastMoveDir',
+              'lastMoveFrom',
+              'lastMoveTo',
+              'lastGoalSide',
+              'status',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isSignedIn() &&
+        isValidId(matchId) && (
+          (isHomeMatchOwner(existing()) && existing().status == 'OPEN') ||
+          isAdminConsoleUser()
+        );
+    }
+
+    // Regulated Online Cup Tournaments (Admin-configured maxTeams <= 40; 5 two-legged KO rounds + Single-Leg Final)
+    match /cupTournaments/{tournamentId} {
+      allow get: if isSignedIn() && isValidId(tournamentId) && (
+        resource == null || existing().isPublic == true || isAdminConsoleUser()
+      );
+      allow list: if isSignedIn() && (existing().isPublic == true || isAdminConsoleUser());
+
+      allow create: if isSignedIn() &&
+        isValidId(tournamentId) &&
+        isValidCupTournament(incoming()) &&
+        incoming().createdByUid == request.auth.uid &&
+        (incoming().maxTeams == configuredCupMaxTeams() || isAdminConsoleUser()) &&
+        incoming().status == 'REGISTRATION' &&
+        incoming().enrolledCount == 1 &&
+        incoming().playInPlayedCount == 0 &&
+        incoming().r32PlayedCount == 0 &&
+        incoming().r16PlayedCount == 0 &&
+        incoming().qfPlayedCount == 0 &&
+        incoming().sfPlayedCount == 0 &&
+        incoming().finalPlayedCount == 0 &&
+        incoming().roundDeadlineMs == 0 &&
+        incoming().playInTeams.size() == 0 &&
+        incoming().r32Teams.size() == 0 &&
+        incoming().r16Teams.size() == 0 &&
+        incoming().qfTeams.size() == 0 &&
+        incoming().sfTeams.size() == 0 &&
+        incoming().finalTeams.size() == 0 &&
+        incoming().lastCompletedFixtureId == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/cupTournaments/$(tournamentId)/entries/$(incoming().lastEnrolledSquadId));
+
+      allow update: if isSignedIn() &&
+        isValidId(tournamentId) &&
+        isValidCupTournament(incoming()) &&
+        existing().status != 'FINISHED' &&
+        incoming().cupTier == existing().cupTier &&
+        incoming().editionNumber == existing().editionNumber &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Action 0 (ADMIN ONLY): Adjust open tournament capacity (maxTeams 2..40, >= enrolledCount)
+          (
+            isAdminConsoleUser() &&
+            existing().status == 'REGISTRATION' &&
+            incoming().status == 'REGISTRATION' &&
+            incoming().maxTeams >= existing().enrolledCount &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'maxTeams',
+              'updatedAt'
+            ])
+          )
+          ||
+          // Action 1: Enroll next squad chronologically (2..maxTeams); saturates at maxTeams and starts matching KO stage
+          (
+            existing().status == 'REGISTRATION' &&
+            incoming().maxTeams == existing().maxTeams &&
+            existing().enrolledCount < existing().maxTeams &&
+            incoming().enrolledCount == existing().enrolledCount + 1 &&
+            (
+              (
+                incoming().enrolledCount < existing().maxTeams &&
+                incoming().status == 'REGISTRATION' &&
+                incoming().roundDeadlineMs == 0 &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'enrolledCount',
+                  'status',
+                  'roundDeadlineMs',
+                  'lastEnrolledSquadId',
+                  'updatedAt'
+                ])
+              ) ||
+              (
+                incoming().enrolledCount == existing().maxTeams &&
+                incoming().status == expectedStageForTeamCount(incoming().enrolledCount) &&
+                isValidCupDeadline(incoming().roundDeadlineMs) &&
+                (
+                  (
+                    incoming().status == 'KO_PLAYIN' &&
+                    incoming().diff(existing()).affectedKeys().hasOnly([
+                      'enrolledCount', 'status', 'roundDeadlineMs', 'playInTeams', 'lastEnrolledSquadId', 'updatedAt'
+                    ])
+                  ) ||
+                  (
+                    incoming().status == 'KO_R32' &&
+                    incoming().diff(existing()).affectedKeys().hasOnly([
+                      'enrolledCount', 'status', 'roundDeadlineMs', 'r32Teams', 'lastEnrolledSquadId', 'updatedAt'
+                    ])
+                  ) ||
+                  (
+                    incoming().status == 'KO_R16' &&
+                    incoming().diff(existing()).affectedKeys().hasOnly([
+                      'enrolledCount', 'status', 'roundDeadlineMs', 'r16Teams', 'lastEnrolledSquadId', 'updatedAt'
+                    ])
+                  ) ||
+                  (
+                    incoming().status == 'KO_QF' &&
+                    incoming().diff(existing()).affectedKeys().hasOnly([
+                      'enrolledCount', 'status', 'roundDeadlineMs', 'qfTeams', 'lastEnrolledSquadId', 'updatedAt'
+                    ])
+                  ) ||
+                  (
+                    incoming().status == 'KO_SF' &&
+                    incoming().diff(existing()).affectedKeys().hasOnly([
+                      'enrolledCount', 'status', 'roundDeadlineMs', 'sfTeams', 'lastEnrolledSquadId', 'updatedAt'
+                    ])
+                  ) ||
+                  (
+                    incoming().status == 'KO_FINAL' &&
+                    incoming().diff(existing()).affectedKeys().hasOnly([
+                      'enrolledCount', 'status', 'roundDeadlineMs', 'finalTeams', 'lastEnrolledSquadId', 'updatedAt'
+                    ])
+                  )
+                )
+              )
+            ) &&
+            existsAfter(/databases/$(database)/documents/cupTournaments/$(tournamentId)/entries/$(incoming().lastEnrolledSquadId))
+          )
+          ||
+          // Action 1B (ADMIN ONLY): Verified Admin closes REGISTRATION early (2..maxTeams-1 teams) into matching KO round
+          (
+            isAdminConsoleUser() &&
+            existing().status == 'REGISTRATION' &&
+            existing().enrolledCount >= 2 &&
+            existing().enrolledCount < existing().maxTeams &&
+            incoming().maxTeams >= existing().enrolledCount &&
+            isValidCupDeadline(incoming().roundDeadlineMs) &&
+            incoming().status == expectedStageForTeamCount(existing().enrolledCount) &&
+            (
+              (
+                incoming().status == 'KO_PLAYIN' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'maxTeams', 'roundDeadlineMs', 'playInTeams', 'updatedAt'])
+              ) ||
+              (
+                incoming().status == 'KO_R32' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'maxTeams', 'roundDeadlineMs', 'r32Teams', 'updatedAt'])
+              ) ||
+              (
+                incoming().status == 'KO_R16' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'maxTeams', 'roundDeadlineMs', 'r16Teams', 'updatedAt'])
+              ) ||
+              (
+                incoming().status == 'KO_QF' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'maxTeams', 'roundDeadlineMs', 'qfTeams', 'updatedAt'])
+              ) ||
+              (
+                incoming().status == 'KO_SF' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'maxTeams', 'roundDeadlineMs', 'sfTeams', 'updatedAt'])
+              ) ||
+              (
+                incoming().status == 'KO_FINAL' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'maxTeams', 'roundDeadlineMs', 'finalTeams', 'updatedAt'])
+              )
+            )
+          )
+          ||
+          // Action 2: Atomically count a write-once finished home fixture
+          (
+            isValidId(incoming().lastCompletedFixtureId) &&
+            !exists(/databases/$(database)/documents/cupTournaments/$(tournamentId)/fixtures/$(incoming().lastCompletedFixtureId)) &&
+            getAfter(/databases/$(database)/documents/cupTournaments/$(tournamentId)/fixtures/$(incoming().lastCompletedFixtureId)).data.status == 'FINISHED' &&
+            getAfter(/databases/$(database)/documents/cupTournaments/$(tournamentId)/fixtures/$(incoming().lastCompletedFixtureId)).data.playedByUid == request.auth.uid &&
+            (
+              (
+                existing().status == 'KO_PLAYIN' &&
+                incoming().playInPlayedCount == existing().playInPlayedCount + 1 &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['playInPlayedCount', 'lastCompletedFixtureId', 'updatedAt'])
+              ) ||
+              (
+                existing().status == 'KO_R32' &&
+                incoming().r32PlayedCount == existing().r32PlayedCount + 1 &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['r32PlayedCount', 'lastCompletedFixtureId', 'updatedAt'])
+              ) ||
+              (
+                existing().status == 'KO_R16' &&
+                incoming().r16PlayedCount == existing().r16PlayedCount + 1 &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['r16PlayedCount', 'lastCompletedFixtureId', 'updatedAt'])
+              ) ||
+              (
+                existing().status == 'KO_QF' &&
+                incoming().qfPlayedCount == existing().qfPlayedCount + 1 &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['qfPlayedCount', 'lastCompletedFixtureId', 'updatedAt'])
+              ) ||
+              (
+                existing().status == 'KO_SF' &&
+                incoming().sfPlayedCount == existing().sfPlayedCount + 1 &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['sfPlayedCount', 'lastCompletedFixtureId', 'updatedAt'])
+              ) ||
+              (
+                existing().status == 'KO_FINAL' &&
+                incoming().finalPlayedCount == existing().finalPlayedCount + 1 &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['finalPlayedCount', 'lastCompletedFixtureId', 'updatedAt'])
+              )
+            )
+          )
+          ||
+          // Action 3: Advance KO_PLAYIN -> KO_R32 (32 teams)
+          (
+            existing().status == 'KO_PLAYIN' &&
+            incoming().status == 'KO_R32' &&
+            incoming().r32Teams.size() == 32 &&
+            (existing().playInPlayedCount >= existing().playInTeams.size() || request.time.toMillis() + 300000 >= existing().roundDeadlineMs) &&
+            isValidCupDeadline(incoming().roundDeadlineMs) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'roundDeadlineMs', 'r32Teams', 'updatedAt'])
+          )
+          ||
+          // Action 4: Advance KO_R32 -> KO_R16 (16 teams)
+          (
+            existing().status == 'KO_R32' &&
+            incoming().status == 'KO_R16' &&
+            incoming().r16Teams.size() == 16 &&
+            (existing().r32PlayedCount >= existing().r32Teams.size() || request.time.toMillis() + 300000 >= existing().roundDeadlineMs) &&
+            isValidCupDeadline(incoming().roundDeadlineMs) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'roundDeadlineMs', 'r16Teams', 'updatedAt'])
+          )
+          ||
+          // Action 5: Advance KO_R16 -> KO_QF (8 teams)
+          (
+            existing().status == 'KO_R16' &&
+            incoming().status == 'KO_QF' &&
+            incoming().qfTeams.size() == 8 &&
+            (existing().r16PlayedCount >= existing().r16Teams.size() || request.time.toMillis() + 300000 >= existing().roundDeadlineMs) &&
+            isValidCupDeadline(incoming().roundDeadlineMs) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'roundDeadlineMs', 'qfTeams', 'updatedAt'])
+          )
+          ||
+          // Action 6: Advance KO_QF -> KO_SF (4 teams)
+          (
+            existing().status == 'KO_QF' &&
+            incoming().status == 'KO_SF' &&
+            incoming().sfTeams.size() == 4 &&
+            (existing().qfPlayedCount >= existing().qfTeams.size() || request.time.toMillis() + 300000 >= existing().roundDeadlineMs) &&
+            isValidCupDeadline(incoming().roundDeadlineMs) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'roundDeadlineMs', 'sfTeams', 'updatedAt'])
+          )
+          ||
+          // Action 7: Advance KO_SF -> KO_FINAL (2 teams; index 0 hosts Single-Leg Final)
+          (
+            existing().status == 'KO_SF' &&
+            incoming().status == 'KO_FINAL' &&
+            incoming().finalTeams.size() == 2 &&
+            (existing().sfPlayedCount >= existing().sfTeams.size() || request.time.toMillis() + 300000 >= existing().roundDeadlineMs) &&
+            isValidCupDeadline(incoming().roundDeadlineMs) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'roundDeadlineMs', 'finalTeams', 'updatedAt'])
+          )
+          ||
+          // Action 8: Crown Champion KO_FINAL -> FINISHED (verifies Final score when played or 0-3 away forfeit after deadline)
+          (
+            existing().status == 'KO_FINAL' &&
+            incoming().status == 'FINISHED' &&
+            (
+              existing().finalPlayedCount >= 1 ||
+              exists(/databases/$(database)/documents/cupTournaments/$(tournamentId)/fixtures/ko_FINAL_1_l1) ||
+              request.time.toMillis() + 300000 >= existing().roundDeadlineMs
+            ) &&
+            exists(/databases/$(database)/documents/cupTournaments/$(tournamentId)/entries/$(incoming().championSquadId)) &&
+            get(/databases/$(database)/documents/cupTournaments/$(tournamentId)/entries/$(incoming().championSquadId)).data.ownerUid == incoming().championUid &&
+            incoming().championSquadId in existing().finalTeams &&
+            (
+              isAdminConsoleUser() ||
+              (
+                exists(/databases/$(database)/documents/cupTournaments/$(tournamentId)/fixtures/ko_FINAL_1_l1) &&
+                (
+                  get(/databases/$(database)/documents/cupTournaments/$(tournamentId)/fixtures/ko_FINAL_1_l1).data.homeScore ==
+                    get(/databases/$(database)/documents/cupTournaments/$(tournamentId)/fixtures/ko_FINAL_1_l1).data.awayScore ||
+                  (
+                    get(/databases/$(database)/documents/cupTournaments/$(tournamentId)/fixtures/ko_FINAL_1_l1).data.homeScore >
+                      get(/databases/$(database)/documents/cupTournaments/$(tournamentId)/fixtures/ko_FINAL_1_l1).data.awayScore &&
+                    incoming().championSquadId == existing().finalTeams[0]
+                  ) ||
+                  (
+                    get(/databases/$(database)/documents/cupTournaments/$(tournamentId)/fixtures/ko_FINAL_1_l1).data.awayScore >
+                      get(/databases/$(database)/documents/cupTournaments/$(tournamentId)/fixtures/ko_FINAL_1_l1).data.homeScore &&
+                    incoming().championSquadId == existing().finalTeams[1]
+                  )
+                )
+              ) ||
+              (
+                !exists(/databases/$(database)/documents/cupTournaments/$(tournamentId)/fixtures/ko_FINAL_1_l1) &&
+                request.time.toMillis() + 300000 >= existing().roundDeadlineMs &&
+                incoming().championSquadId == existing().finalTeams[1]
+              )
+            ) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status',
+              'championSquadId',
+              'championName',
+              'championUid',
+              'championFlagCode',
+              'championLogoId',
+              'championLogoColor',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isAdminConsoleUser() && isValidId(tournamentId);
+
+      // Enrolled squads (1..maxTeams) inside a tournament (requires playerProfiles registration first)
+      match /entries/{squadId} {
+        allow get: if isSignedIn() && isValidId(tournamentId) && isValidId(squadId) && (
+          resource == null || existing().isPublic == true || isAdminConsoleUser()
+        );
+        allow list: if isSignedIn() && isValidId(tournamentId) && (existing().isPublic == true || isAdminConsoleUser());
+
+        allow create: if isSignedIn() &&
+          isValidId(tournamentId) &&
+          isValidId(squadId) &&
+          isValidTournamentEntry(incoming(), tournamentId, squadId) &&
+          incoming().ownerUid == request.auth.uid &&
+          (!('ownerNickKey' in incoming()) || isAccountNickOwner(incoming().ownerNickKey)) &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/playerProfiles/$(request.auth.uid)) &&
+          exists(/databases/$(database)/documents/cupSquads/$(squadId)) &&
+          isOwnedSquadRecord(get(/databases/$(database)/documents/cupSquads/$(squadId)).data) &&
+          get(/databases/$(database)/documents/cupSquads/$(squadId)).data.cupTier == incoming().cupTier &&
+          get(/databases/$(database)/documents/cupSquads/$(squadId)).data.qualifiedLevel == incoming().qualifiedLevel &&
+          (
+            !exists(/databases/$(database)/documents/cupTournaments/$(tournamentId)) ||
+            get(/databases/$(database)/documents/cupTournaments/$(tournamentId)).data.status == 'REGISTRATION'
+          ) &&
+          getAfter(/databases/$(database)/documents/cupTournaments/$(tournamentId)).data.cupTier == incoming().cupTier &&
+          getAfter(/databases/$(database)/documents/cupTournaments/$(tournamentId)).data.enrolledCount == incoming().enrolledOrder &&
+          incoming().enrolledOrder <= getAfter(/databases/$(database)/documents/cupTournaments/$(tournamentId)).data.maxTeams;
+
+        allow update: if false;
+        allow delete: if isAdminConsoleUser() && isValidId(tournamentId) && isValidId(squadId);
+      }
+
+      // Write-once completed home-played matches within the Sunday 23:59:59 Rome deadline
+      match /fixtures/{fixtureId} {
+        allow get: if isSignedIn() && isValidId(tournamentId) && isValidId(fixtureId) && (
+          resource == null || existing().isPublic == true || isAdminConsoleUser()
+        );
+        allow list: if isSignedIn() && isValidId(tournamentId) && (existing().isPublic == true || isAdminConsoleUser());
+
+        allow create: if isSignedIn() &&
+          isValidId(tournamentId) &&
+          isValidId(fixtureId) &&
+          isValidTournamentFixture(incoming(), tournamentId) &&
+          incoming().playedByUid == request.auth.uid &&
+          incoming().playedAt == request.time &&
+          exists(/databases/$(database)/documents/cupTournaments/$(tournamentId)) &&
+          get(/databases/$(database)/documents/cupTournaments/$(tournamentId)).data.cupTier == incoming().cupTier &&
+          getAfter(/databases/$(database)/documents/cupTournaments/$(tournamentId)).data.lastCompletedFixtureId == fixtureId &&
+          request.time.toMillis() <= get(/databases/$(database)/documents/cupTournaments/$(tournamentId)).data.roundDeadlineMs + 300000 &&
+          exists(/databases/$(database)/documents/cupTournaments/$(tournamentId)/entries/$(incoming().homeSquadId)) &&
+          exists(/databases/$(database)/documents/cupTournaments/$(tournamentId)/entries/$(incoming().awaySquadId)) &&
+          incoming().homeUid == get(/databases/$(database)/documents/cupTournaments/$(tournamentId)/entries/$(incoming().homeSquadId)).data.ownerUid &&
+          isOwnedSquadRecord(get(/databases/$(database)/documents/cupTournaments/$(tournamentId)/entries/$(incoming().homeSquadId)).data) &&
+          get(/databases/$(database)/documents/cupTournaments/$(tournamentId)/entries/$(incoming().awaySquadId)).data.ownerUid == incoming().awayUid &&
+          get(/databases/$(database)/documents/cupTournaments/$(tournamentId)/entries/$(incoming().homeSquadId)).data.qualifiedLevel == incoming().homeLevel &&
+          get(/databases/$(database)/documents/cupTournaments/$(tournamentId)/entries/$(incoming().awaySquadId)).data.qualifiedLevel == incoming().awayLevel &&
+          (
+            (
+              incoming().stage == 'PLAYIN' &&
+              get(/databases/$(database)/documents/cupTournaments/$(tournamentId)).data.status == 'KO_PLAYIN' &&
+              incoming().round == 1 &&
+              incoming().bracketSlot >= 1 && incoming().bracketSlot <= 8 &&
+              fixtureId == ('ko_PLAYIN_' + string(incoming().bracketSlot) + '_l' + string(incoming().leg)) &&
+              incoming().homeSquadId in get(/databases/$(database)/documents/cupTournaments/$(tournamentId)).data.playInTeams &&
+              incoming().awaySquadId in get(/databases/$(database)/documents/cupTournaments/$(tournamentId)).data.playInTeams
+            )
+            ||
+            (
+              incoming().stage == 'R32' &&
+              get(/databases/$(database)/documents/cupTournaments/$(tournamentId)).data.status == 'KO_R32' &&
+              incoming().round == 2 &&
+              incoming().bracketSlot >= 1 && incoming().bracketSlot <= 16 &&
+              fixtureId == ('ko_R32_' + string(incoming().bracketSlot) + '_l' + string(incoming().leg)) &&
+              incoming().homeSquadId in get(/databases/$(database)/documents/cupTournaments/$(tournamentId)).data.r32Teams &&
+              incoming().awaySquadId in get(/databases/$(database)/documents/cupTournaments/$(tournamentId)).data.r32Teams
+            )
+            ||
+            (
+              incoming().stage == 'R16' &&
+              get(/databases/$(database)/documents/cupTournaments/$(tournamentId)).data.status == 'KO_R16' &&
+              incoming().round == 3 &&
+              incoming().bracketSlot >= 1 && incoming().bracketSlot <= 8 &&
+              fixtureId == ('ko_R16_' + string(incoming().bracketSlot) + '_l' + string(incoming().leg)) &&
+              incoming().homeSquadId in get(/databases/$(database)/documents/cupTournaments/$(tournamentId)).data.r16Teams &&
+              incoming().awaySquadId in get(/databases/$(database)/documents/cupTournaments/$(tournamentId)).data.r16Teams
+            )
+            ||
+            (
+              incoming().stage == 'QF' &&
+              get(/databases/$(database)/documents/cupTournaments/$(tournamentId)).data.status == 'KO_QF' &&
+              incoming().round == 4 &&
+              incoming().bracketSlot >= 1 && incoming().bracketSlot <= 4 &&
+              fixtureId == ('ko_QF_' + string(incoming().bracketSlot) + '_l' + string(incoming().leg)) &&
+              incoming().homeSquadId in get(/databases/$(database)/documents/cupTournaments/$(tournamentId)).data.qfTeams &&
+              incoming().awaySquadId in get(/databases/$(database)/documents/cupTournaments/$(tournamentId)).data.qfTeams
+            )
+            ||
+            (
+              incoming().stage == 'SF' &&
+              get(/databases/$(database)/documents/cupTournaments/$(tournamentId)).data.status == 'KO_SF' &&
+              incoming().round == 5 &&
+              incoming().bracketSlot >= 1 && incoming().bracketSlot <= 2 &&
+              fixtureId == ('ko_SF_' + string(incoming().bracketSlot) + '_l' + string(incoming().leg)) &&
+              incoming().homeSquadId in get(/databases/$(database)/documents/cupTournaments/$(tournamentId)).data.sfTeams &&
+              incoming().awaySquadId in get(/databases/$(database)/documents/cupTournaments/$(tournamentId)).data.sfTeams
+            )
+            ||
+            (
+              incoming().stage == 'FINAL' &&
+              get(/databases/$(database)/documents/cupTournaments/$(tournamentId)).data.status == 'KO_FINAL' &&
+              incoming().round == 6 &&
+              incoming().bracketSlot == 1 &&
+              incoming().leg == 1 &&
+              fixtureId == 'ko_FINAL_1_l1' &&
+              incoming().homeSquadId == get(/databases/$(database)/documents/cupTournaments/$(tournamentId)).data.finalTeams[0] &&
+              incoming().awaySquadId == get(/databases/$(database)/documents/cupTournaments/$(tournamentId)).data.finalTeams[1]
+            )
+          );
+
+        allow update: if false;
+        allow delete: if isAdminConsoleUser() && isValidId(tournamentId) && isValidId(fixtureId);
+      }
+    }
+  }
+}
